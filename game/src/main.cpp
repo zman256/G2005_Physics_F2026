@@ -128,6 +128,7 @@ public:
 
     Vector2 recordNormalForce = { 0, 0 };
     Vector2 recordFrictionForce = { 0, 0 };
+    bool dontDelete = false;
 
 
     float GetInverseMass() const { return isStatic ? 0.0f : 1.0f / mass; }
@@ -142,12 +143,15 @@ public:
 
     virtual void OnHit(PhysicsBody& other) {} // normal bodies ignore hits
 
+    // FixedUpdate runs once per physics step (before the body moves) so velocity is the result of the previous steps collisions
+    virtual void FixedUpdate() {}
+
 protected:
     // shared by Bird and Pig: start or restart the countdown
     void StartHitCountdown()
     {
         maxLifeTime = lifeTimeAfterHit;
-        currentLifeTime = 0.0f; // currentLifeTime now doubles as "time since last hit"
+        currentLifeTime = 0.0f; // currentLifeTime doubles as "time since last hit"
     }
 
 public:
@@ -158,21 +162,38 @@ public:
 class Bird : public PhysicsBody
 {
 public:
-    bool hasBeenHit = false;
+    bool hasLanded = false; // if the bird touched something at least once
+    bool touchingGround = false; 
+    bool countdownStarted = false;
+    float restingSpeed = 15.0f;
 
     Bird(Collider* collider, Vector2 position, Vector2 velocity, float drag = 0.0f, float lifeTime = 10.0f, float lifeTimeAfterHit = 3.0f)
         : PhysicsBody(collider, position, velocity, drag, 1.0f, false, lifeTime) // default lifetime from spawn
     {
-        this->lifeTimeAfterHit = lifeTimeAfterHit; // base class member, so it's set here instead of the initializer list
+        this->lifeTimeAfterHit = lifeTimeAfterHit;
     }
 
     void OnHit(PhysicsBody& other) override
     {
-        if (hasBeenHit && other.isStatic) return; // lying on the ground shouldn't keep resetting it
-        if (hasBeenHit && currentLifeTime < hitCooldown) return; // still the same impact
+        if (lifeTimeAfterHit < 0.0f) return;
 
-        hasBeenHit = true;
-        StartHitCountdown(); // switch from the default lifetime to the hit countdown
+        if (!hasLanded)
+        {
+            hasLanded = true;
+            maxLifeTime = -1.0f;
+        }
+        if (other.isStatic) touchingGround = true;
+    }
+
+    void FixedUpdate() override
+    {
+        // start the deletion countdown once, when it's resting on the ground
+        if (hasLanded && !countdownStarted && touchingGround && Vector2Length(velocity) < restingSpeed)
+        {
+            countdownStarted = true;
+            StartHitCountdown();
+        }
+        touchingGround = false; // set it again next frame if still touching
     }
 };
 
@@ -359,7 +380,7 @@ class PhysicsSimulation
         {
             for (int i = 0; i < bodies.size(); i++)
             {
-                bodies[i]->color = GREEN;
+                bodies[i]->color = BLUE;
                 bodies[i]->recordNormalForce = { 0, 0 };
                 bodies[i]->recordFrictionForce = { 0, 0 };
             }
@@ -399,8 +420,8 @@ class PhysicsSimulation
                         ResolveCollision(*bodyA, *bodyB, contacts, restingSpeed, FIXED_DELTA_TIME);
                         bodyA->OnHit(*bodyB);
                         bodyB->OnHit(*bodyA);
-                        bodyA->color = RED;
-                        bodyB->color = BLUE;
+                        bodyA->color = BLUE;
+                        bodyB->color = LIGHTGRAY;
                     }
                     
                 }
@@ -411,6 +432,7 @@ class PhysicsSimulation
         {
             for (int i = 0; i < bodies.size(); i++)
             {
+                bodies[i]->FixedUpdate();
                 if (bodies[i]->isStatic) continue; // if static dont move
                 //velocity is defined in pixels/second --> we need pixels/frame
                 bodies[i]->position += bodies[i]->velocity * FIXED_DELTA_TIME;
@@ -440,7 +462,7 @@ class PhysicsSimulation
                 //destroy birds when off screen
                 Vector2 p = bodies[i]->position;
                 bool offScreenCheck = p.y > screenHeight + 100 || p.x > screenWidth + 100 || p.x < -100 || p.y < -100;
-                if (isLifeTimeExpired || offScreenCheck)
+                if (!bodies[i]->dontDelete && (isLifeTimeExpired || offScreenCheck))
                 {
                     delete bodies[i]; // free the body itself before removing its pointer
                     bodies.erase(bodies.begin() + i);
@@ -521,7 +543,14 @@ int main()
     sim.bounds = Bounds2D(screenHeight + margin, 0 - margin, 0 - margin, screenWidth + margin);
     InitWindow(screenWidth, screenHeight, "Physics-1");
     SetTargetFPS(TARGET_FPS);
-  
+
+    Color textColor = RED;
+    GuiSetStyle(DEFAULT, TEXT_SIZE, 20);
+    GuiSetStyle(DEFAULT, TEXT_SPACING, 2); 
+    GuiSetStyle(DEFAULT, TEXT_COLOR_NORMAL, ColorToInt(textColor));
+    GuiSetStyle(DEFAULT, TEXT_COLOR_FOCUSED, ColorToInt(textColor)); // when hovered
+    GuiSetStyle(DEFAULT, TEXT_COLOR_PRESSED, ColorToInt(textColor)); // when dragging
+
     Vector2 screenPos = { (float)screenWidth / 2, (float)screenHeight / 2 };
 
     PhysicsBody* ground = new PhysicsBody(new HalfPlane({ 0, -1 }), { (float)screenWidth / 2, (float)screenHeight - 25 }, { 0, 0 }, 0.0f, 0.0f, true);
@@ -530,45 +559,60 @@ int main()
 
     PhysicsBody* plane = new PhysicsBody(new HalfPlane({ 0, -1 }, 250.f), {600, (float)screenHeight - 250}, { 0, 0 }, 0.0f, 0.0f, true, -1.0f, 0.0f, 0.0f);
     sim.Add(plane);
-    PhysicsBody* plane2 = new PhysicsBody(new HalfPlane({ 1, -1 }, 250.f), {100, (float)screenHeight - 250}, { 0, 0 }, 0.0f, 0.0f, true);
+
+/*     PhysicsBody* plane2 = new PhysicsBody(new HalfPlane({ 1, -1 }, 250.f), {100, (float)screenHeight - 250}, { 0, 0 }, 0.0f, 0.0f, true);
     sim.Add(plane2);
     PhysicsBody* plane3 = new PhysicsBody(new HalfPlane({ -1, -1 }, 250.f), {1200, (float)screenHeight - 250}, { 0, 0 }, 0.0f, 0.0f, true);
-    sim.Add(plane3);
+    sim.Add(plane3); */
 
-    /* // static circle
-    PhysicsBody* staticCircle = new PhysicsBody(new Circle(30.0f), { 800, (float)screenHeight - 300 }, { 0, 0 }, 0.0f, 0.0f); 
-    sim.Add(staticCircle); */
+    const int BIRD_COUNT = 4;
+    PhysicsBody* birds[BIRD_COUNT];
+    Vector2 birdStart[BIRD_COUNT];
+    float startMasses[BIRD_COUNT] = { 1.0f, 2.0f, 5.0f, 10.0f };
 
-/*     // moving circle
-    PhysicsBody* bigCircle = new PhysicsBody(new Circle(80.0f), { 800, (float)screenHeight - 300 }, { 0, 0 }, 0.0f, 0.0f, true);
-    sim.Add(bigCircle); */
+    for (int i = 0; i < BIRD_COUNT; i++)
+    {
+        birdStart[i] = { 510.0f + i * 60.0f, (float)screenHeight - 700 };
+        birds[i] = new PhysicsBody(new Circle(20.0f), birdStart[i], { 0, 0 }, 0.0f, 1.0f, false, -1.0f);
+        birds[i]->mass = startMasses[i];
+        birds[i]->dontDelete = true;
+        sim.Add(birds[i]);
+    }
 
-    Pig* enemy = new Pig(new Circle(30.0f), { 100, (float)screenHeight - 500 }, -1.0f);
-    sim.Add(enemy);
-    Pig* enemy2 = new Pig(new Circle(30.0f), { 600, (float)screenHeight - 500 }, -1.0f);
-    sim.Add(enemy2);
-    Pig* enemy3 = new Pig(new Circle(30.0f), { 1200, (float)screenHeight - 500 }, -1.0f);
-    sim.Add(enemy3);
     HalfPlane* planeShape = (HalfPlane*)plane->collider;
-
-
-
+    
     while (!WindowShouldClose())
     {
         BeginDrawing();
             ClearBackground(Color{ 100, 100, 166, 225});
             
             // GUI
-            DrawRectangle(0, 0, 260, 600, Color{255, 255, 255, 20 });
-            GuiSliderBar(Rectangle{100, 0, 100, 20}, "LaunchSpeed", TextFormat("%.2f", launchSpeed), &launchSpeed, 1.0f, 500.0f);
-            GuiSliderBar(Rectangle{100, 30, 100, 20}, "LaunchAngle", TextFormat("%.2f", launchAngle), &launchAngle, -89.7f, 89);
-            GuiSliderBar(Rectangle{100, 60, 100, 20}, "Gravity", TextFormat("%.2f", sim.gravity.y), &sim.gravity.y, -1000, 1000);
-            GuiSliderBar(Rectangle{100, 90, 100, 20}, "Drag", TextFormat("%.2f", spawnDrag), &spawnDrag, 0, 10);
-            GuiSliderBar(Rectangle{100, 120, 100, 20}, "Radius", TextFormat("%.2f", spawnRadius), &spawnRadius, 2, 50);
-            GuiSliderBar(Rectangle{100, 150, 100, 20}, "Plane Angle", TextFormat("%.1f", planeShape->angle), &planeShape->angle, -90.0f, 90.0f);
-            planeShape->SetAngle(planeShape->angle);
             DrawText("Game Physics - Massan Kudsia-Meade 101620204", 1000, 20, 20, BLACK);
+            DrawRectangle(0, 0, 470, 490, Color{255, 255, 255, 20 });
+            GuiSliderBar(Rectangle{200, 10, 150, 30}, "LaunchSpeed", TextFormat("%.2f", launchSpeed), &launchSpeed, 1.0f, 500.0f);
+            GuiSliderBar(Rectangle{200, 50, 150, 30}, "LaunchAngle", TextFormat("%.2f", launchAngle), &launchAngle, -89.7f, 89);
+            GuiSliderBar(Rectangle{200, 90, 150, 30}, "Gravity", TextFormat("%.2f", sim.gravity.y), &sim.gravity.y, -1000, 1000);
+            GuiSliderBar(Rectangle{200, 130, 150, 30}, "Drag", TextFormat("%.2f", spawnDrag), &spawnDrag, 0, 10);
+            GuiSliderBar(Rectangle{200, 170, 150, 30}, "Radius", TextFormat("%.2f", spawnRadius), &spawnRadius, 2, 50);
+            GuiSliderBar(Rectangle{200, 210, 150, 30}, "Plane Angle", TextFormat("%.1f", planeShape->angle), &planeShape->angle, -90.0f, 90.0f);
+            planeShape->SetAngle(planeShape->angle);
+            GuiSliderBar(Rectangle{200, 250, 150, 30}, "Kinetic Friction", TextFormat("%.2f", plane->kineticFriction), &plane->kineticFriction, 0.0f, 1.0f);
+            GuiSliderBar(Rectangle{200, 290, 150, 30}, "Static Friction", TextFormat("%.2f", plane->staticFriction), &plane->staticFriction, 0.0f, 1.0f);
 
+            for (int i = 0; i < BIRD_COUNT; i++)
+            {
+                GuiSliderBar(Rectangle{200, 330.0f + i * 40, 150, 30}, TextFormat("Mass %d", i + 1), TextFormat("%.1f", birds[i]->mass), &birds[i]->mass, 0.1f, 20.0f);
+            }
+            
+            if (IsKeyPressed(KEY_R))
+            {
+                for (int i = 0; i < BIRD_COUNT; i++)
+                {
+                    birds[i]->position = birdStart[i];
+                    birds[i]->velocity = { 0, 0 };
+                    birds[i]->trail.clear();
+                }
+            }
             if (IsKeyDown(KEY_UP))
             {
                 launchPosition.y -= launchPositionAdjustmentSpeed * GetFrameTime();
@@ -585,12 +629,22 @@ int main()
             // spawn bird
             if (IsKeyPressed(KEY_SPACE))
             {
-                sim.Add(new Bird(new Circle(spawnRadius), launchPosition, velocityPreview, spawnDrag, 10.0f, 8.0f));
+                Bird* birdLaunch = new Bird(new Circle(spawnRadius), launchPosition, velocityPreview, spawnDrag, 10.0f, 8.0f);
+                sim.Add(birdLaunch);
             }
             if (IsKeyPressed(KEY_B))
             {
-                sim.Add(new Bird(new Circle(spawnRadius), {600, 500}, {0,0}, spawnDrag, 20.0f, -1.0f));
+
+                Bird* birdTest = new Bird(new Circle(spawnRadius), {600, 500}, {0,0}, spawnDrag, 8.0f, 1.0f);
+                sim.Add(birdTest);
             }
+/*             if (IsKeyPressed(KEY_N))
+            {
+
+                Bird* birdTest2 = new Bird(new Circle(spawnRadius), {600, 500}, {0,0}, spawnDrag, 6.0f, 6.0f);
+                birdTest2->mass = 10;
+                sim.Add(birdTest2);
+            } */
             
             sim.Update();
             sim.CheckCollisions();
