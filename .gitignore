@@ -39,3 +39,7 @@ bin
 build/
 out/
 CMakeUserPresets.json
+
+# MSBuild intermediate files
+game/obj/
+obj/
