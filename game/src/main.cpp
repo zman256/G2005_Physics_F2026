@@ -80,7 +80,7 @@ public:
     // getter for the direction perpendicular to the normal (direction of where the surface faces)
     Vector2 GetSurfaceDirection() const { return { -normal.y, normal.x }; } 
 
-    float GetHalfLength() const { return length * 0.5f; }
+    float GetHalfLength() const { return halfLength; }
 
     void SetAngle(float degrees)
     {
@@ -122,13 +122,18 @@ public:
     static const int trail_Length = 800;
 
     bool isStatic = false;
-    float bounce = 0.5f;
+    float bounce = 0.2f;
+    float staticFriction; // resistance to start sliding
+    float kineticFriction; // how slow it slides
+
+    Vector2 recordNormalForce = { 0, 0 };
+    Vector2 recordFrictionForce = { 0, 0 };
 
 
     float GetInverseMass() const { return isStatic ? 0.0f : 1.0f / mass; }
 
-    PhysicsBody(Collider* collider, Vector2 position, Vector2 velocity = { 0, 0 }, float drag = 0.0f, float gravityScale = 1.0f, bool isStatic = false, float maxLifeTime = 10.0f)
-        : collider(collider), position(position), velocity(velocity), drag(drag), gravityScale(isStatic ? 0.0f : gravityScale), isStatic(isStatic), maxLifeTime(isStatic ? -1.0f : maxLifeTime) {}
+    PhysicsBody(Collider* collider, Vector2 position, Vector2 velocity = { 0, 0 }, float drag = 0.0f, float gravityScale = 1.0f, bool isStatic = false, float maxLifeTime = 10.0f, float staticFriction = 0.25f, float kineticFriction = 0.15f)
+        : collider(collider), position(position), velocity(velocity), drag(drag), gravityScale(isStatic ? 0.0f : gravityScale), isStatic(isStatic), maxLifeTime(isStatic ? -1.0f : maxLifeTime), staticFriction(staticFriction), kineticFriction(kineticFriction) {}
 
     virtual ~PhysicsBody()
     {
@@ -244,35 +249,37 @@ bool isOverlappingCircleHalfPlane(const PhysicsBody& circle, const PhysicsBody& 
     float radius = ((Circle*)circle.collider)->radius;
 
     Vector2 displacement = circle.position - plane.position; // d = C - P
-    float distance = Vector2DotProduct(displacement, hp->normal); // projecting d onto the normal = how far C is above the plane
+    float height = Vector2DotProduct(displacement, hp->normal); // projecting d onto the normal = how far C is above the plane
     float alongDist = Vector2DotProduct(displacement, hp->GetSurfaceDirection()); // pos along the line
 
-    if (distance >= radius) return false; // above
+    if (height >= radius) return false; // above
     if (fabsf(alongDist) > hp->halfLength) return false; // past endpoint
 
     contacts.normal = Vector2Negate(hp->normal); // circle -> plane
-    contacts.howMuchOverlap = radius - distance;
+    contacts.howMuchOverlap = radius - height;
     return true;
 }
 
-void ResolveCollision(PhysicsBody& a, PhysicsBody& b, const Contacts& c, float restingSpeed)
+void ResolveCollision(PhysicsBody& a, PhysicsBody& b, const Contacts& contacts, float restingSpeed, float dt)
 {
     float invA = a.GetInverseMass();
     float invB = b.GetInverseMass();
     float invSum = invA + invB;
     if (invSum == 0.0f) return; // if two static bodies, do nothing
 
+    // ------------------------ BOUNCE LOGIC ----------------------- //
+
     // positional correction: push apart, split by mass. lighter objects move more, static dont move
     // allow a overlap so objects at rest stay in contact with the ground
     const float overlapAllowed = 0.5f;
-    float depth = fmaxf(c.howMuchOverlap - overlapAllowed, 0.0f);
-    Vector2 correction = c.normal * (depth / invSum);
+    float depth = fmaxf(contacts.howMuchOverlap - overlapAllowed, 0.0f);
+    Vector2 correction = contacts.normal * (depth / invSum);
     a.position -= correction * invA;
     b.position += correction * invB;
 
     // set impulse. change velocities to bounce
     Vector2 relVel = b.velocity - a.velocity;
-    float velAlongNorm = Vector2DotProduct(relVel, c.normal);
+    float velAlongNorm = Vector2DotProduct(relVel, contacts.normal);
 
     // if already moving apart. dont pull them back together
     if (velAlongNorm > 0.0f) return;
@@ -284,9 +291,59 @@ void ResolveCollision(PhysicsBody& a, PhysicsBody& b, const Contacts& c, float r
 
     float impulseMagnitude = -(1.0f + e) * velAlongNorm / invSum; // impulse magnitude
 
-    Vector2 impulse = c.normal * impulseMagnitude;
+    Vector2 impulse = contacts.normal * impulseMagnitude;
     a.velocity -= impulse * invA;
     b.velocity += impulse * invB;
+
+    // force = impulse / dt. a takes -impulse, b takes +impulse
+    a.recordNormalForce -= impulse * (1.0f / dt);
+    b.recordNormalForce += impulse * (1.0f / dt);
+
+    // ---------------------------- Friction ---------------------- //
+
+    // f = u x mg x cosθ
+    relVel = b.velocity - a.velocity;
+    Vector2 tangent = relVel - contacts.normal * Vector2DotProduct(relVel, contacts.normal);
+    float tangentLength = Vector2Length(tangent);
+    
+    if (tangentLength < 0.0001f) return; // no slide
+    tangent = Vector2Normalize(tangent);
+
+    // set impulse needed to stop sliding
+    float velAlongTan = Vector2DotProduct(relVel, tangent);
+    float frictionMagnitude = -velAlongTan / invSum;
+
+    // combine the two bodies coefficients
+    float uStatic = sqrtf(a.staticFriction * b.staticFriction);
+    float uKinetic = sqrtf(a.kineticFriction * b.kineticFriction);
+
+    Vector2 frictionImpulse;
+    if (fabsf(frictionMagnitude) <= impulseMagnitude * uStatic)
+    {
+        // static
+        frictionImpulse = tangent * frictionMagnitude;
+    }
+    else
+    {
+        // kinetic: fix jitter when kf is higher than sf
+        float kineticMagnitude = fminf(impulseMagnitude * uKinetic, fabsf(frictionMagnitude));
+        frictionImpulse = tangent * (-kineticMagnitude);
+    }
+
+    a.velocity -= frictionImpulse * invA;
+    b.velocity += frictionImpulse * invB;    
+
+    a.recordFrictionForce -= frictionImpulse * (1.0f / dt);
+    b.recordFrictionForce += frictionImpulse * (1.0f / dt);
+
+}
+
+void DrawVector(Vector2 start, Vector2 v, float scale, Color color)
+{
+    if (Vector2Length(v) < 0.001f) return;
+    Vector2 end = start + v * scale;
+    DrawLineEx(start, end, 3, color);
+    DrawCircleV(end, 4, color);
 }
 
 class PhysicsSimulation
@@ -303,6 +360,8 @@ class PhysicsSimulation
             for (int i = 0; i < bodies.size(); i++)
             {
                 bodies[i]->color = GREEN;
+                bodies[i]->recordNormalForce = { 0, 0 };
+                bodies[i]->recordFrictionForce = { 0, 0 };
             }
             // check collisions
             for (int i = 0; i < bodies.size(); i++)
@@ -337,7 +396,7 @@ class PhysicsSimulation
                     if (isOverlapping)
                     {
                         float restingSpeed = Vector2Length((gravity) * FIXED_DELTA_TIME * 2.0f);
-                        ResolveCollision(*bodyA, *bodyB, contacts, restingSpeed);
+                        ResolveCollision(*bodyA, *bodyB, contacts, restingSpeed, FIXED_DELTA_TIME);
                         bodyA->OnHit(*bodyB);
                         bodyB->OnHit(*bodyA);
                         bodyA->color = RED;
@@ -389,6 +448,9 @@ class PhysicsSimulation
             }
         }
 
+        float forceDrawScale = 0.25f;
+        float velocityDrawScale = 0.5f;
+
         void Draw()
         {
             for (int i = 0; i < bodies.size(); i++)
@@ -400,7 +462,16 @@ class PhysicsSimulation
                 }
 
                 bodies[i]->collider->Draw(bodies[i]->position, bodies[i]->color); // virtual: each shape draws itself
-                
+
+                PhysicsBody* body = bodies[i];
+                if (!body->isStatic)
+                {
+                    Vector2 gravityForce = gravity * body->gravityScale * body->mass;
+                    DrawVector(body->position, gravityForce, forceDrawScale, PURPLE);
+                    DrawVector(body->position, body->recordNormalForce, forceDrawScale, GREEN);
+                    DrawVector(body->position, body->recordFrictionForce, forceDrawScale, ORANGE);
+                    DrawVector(body->position, body->velocity, velocityDrawScale, RED);
+                }
             }
         }
 
@@ -454,10 +525,10 @@ int main()
     Vector2 screenPos = { (float)screenWidth / 2, (float)screenHeight / 2 };
 
     PhysicsBody* ground = new PhysicsBody(new HalfPlane({ 0, -1 }), { (float)screenWidth / 2, (float)screenHeight - 25 }, { 0, 0 }, 0.0f, 0.0f, true);
-    ground->bounce = 0.3f;
+    ground->bounce = 1.0f;
     sim.Add(ground);
 
-    PhysicsBody* plane = new PhysicsBody(new HalfPlane({ 0, -1 }, 250.f), {600, (float)screenHeight - 250}, { 0, 0 }, 0.0f, 0.0f, true);
+    PhysicsBody* plane = new PhysicsBody(new HalfPlane({ 0, -1 }, 250.f), {600, (float)screenHeight - 250}, { 0, 0 }, 0.0f, 0.0f, true, -1.0f, 0.0f, 0.0f);
     sim.Add(plane);
     PhysicsBody* plane2 = new PhysicsBody(new HalfPlane({ 1, -1 }, 250.f), {100, (float)screenHeight - 250}, { 0, 0 }, 0.0f, 0.0f, true);
     sim.Add(plane2);
