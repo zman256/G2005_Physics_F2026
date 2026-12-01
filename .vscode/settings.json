@@ -4,5 +4,8 @@
     "cmake.preferredGenerators": [
         "Visual Studio 17 2022",
         "Ninja"
-    ]
+    ],
+    "C_Cpp.intelliSenseEngine": "default",
+    "C_Cpp.default.configurationProvider": "ms-vscode.cmake-tools",
+    "C_Cpp.default.compileCommands": "${workspaceFolder}/build/compile_commands.json"
 }

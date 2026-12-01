@@ -115,26 +115,48 @@ public:
     float maxLifeTime = 10.0f;
     float currentLifeTime = 0.0f;
     float lifeTimeAfterHit = -1.0f; // maxLifeTime gets set to this when hit. -1 = hits don't affect lifetime
-    float hitCooldown = 0.2f; // overlaps within this window count as the same hit
+    float hitCooldown = 0.4f; // overlaps within this window count as the same hit
     Color color = RED;
     Color trailColor = BLACK;
     std::vector<Vector2> trail;
-    static const int trail_Length = 800;
+    static const int trail_Length = 150;
 
     bool isStatic = false;
-    float bounce = 0.2f;
+    float bounce;
     float staticFriction; // resistance to start sliding
     float kineticFriction; // how slow it slides
 
-    Vector2 recordNormalForce = { 0, 0 };
-    Vector2 recordFrictionForce = { 0, 0 };
+    Vector2 normalForce = { 0, 0 };
+    Vector2 frictionForce = { 0, 0 };
     bool dontDelete = false;
 
 
     float GetInverseMass() const { return isStatic ? 0.0f : 1.0f / mass; }
 
-    PhysicsBody(Collider* collider, Vector2 position, Vector2 velocity = { 0, 0 }, float drag = 0.0f, float gravityScale = 1.0f, bool isStatic = false, float maxLifeTime = 10.0f, float staticFriction = 0.25f, float kineticFriction = 0.15f)
-        : collider(collider), position(position), velocity(velocity), drag(drag), gravityScale(isStatic ? 0.0f : gravityScale), isStatic(isStatic), maxLifeTime(isStatic ? -1.0f : maxLifeTime), staticFriction(staticFriction), kineticFriction(kineticFriction) {}
+    PhysicsBody
+    (
+        Collider* collider,
+        Vector2 position,
+        Vector2 velocity = { 0, 0 },
+        float drag = 0.0f,
+        float gravityScale = 1.0f,
+        bool isStatic = false,
+        float maxLifeTime = 10.0f,
+        float staticFriction = 0.25f,
+        float kineticFriction = 0.15f,
+        float bounce = 1.0f // keep 1.0 default so that a default object will not reduce a bounce by accident
+    ):
+        collider(collider),
+        position(position),
+        velocity(velocity),
+        drag(drag),
+        gravityScale(isStatic ? 0.0f : gravityScale),
+        isStatic(isStatic),
+        maxLifeTime(isStatic ? -1.0f : maxLifeTime),
+        staticFriction(staticFriction),
+        kineticFriction(kineticFriction),
+        bounce(bounce)
+    {}
 
     virtual ~PhysicsBody()
     {
@@ -171,6 +193,7 @@ public:
         : PhysicsBody(collider, position, velocity, drag, 1.0f, false, lifeTime) // default lifetime from spawn
     {
         this->lifeTimeAfterHit = lifeTimeAfterHit;
+        bounce = 0.7f;
     }
 
     void OnHit(PhysicsBody& other) override
@@ -206,6 +229,7 @@ public:
         : PhysicsBody(collider, position, { 0, 0 }, 0.0f, 1.0f, false, -1.0f)
     {
         this->lifeTimeAfterHit = lifeTimeAfterHit; 
+        bounce = 0.7f;
     }
 
     void OnHit(PhysicsBody& other) override
@@ -317,8 +341,8 @@ void ResolveCollision(PhysicsBody& a, PhysicsBody& b, const Contacts& contacts, 
     b.velocity += impulse * invB;
 
     // force = impulse / dt. a takes -impulse, b takes +impulse
-    a.recordNormalForce -= impulse * (1.0f / dt);
-    b.recordNormalForce += impulse * (1.0f / dt);
+    a.normalForce -= impulse * (1.0f / dt);
+    b.normalForce += impulse * (1.0f / dt);
 
     // ---------------------------- Friction ---------------------- //
 
@@ -354,8 +378,8 @@ void ResolveCollision(PhysicsBody& a, PhysicsBody& b, const Contacts& contacts, 
     a.velocity -= frictionImpulse * invA;
     b.velocity += frictionImpulse * invB;    
 
-    a.recordFrictionForce -= frictionImpulse * (1.0f / dt);
-    b.recordFrictionForce += frictionImpulse * (1.0f / dt);
+    a.frictionForce -= frictionImpulse * (1.0f / dt);
+    b.frictionForce += frictionImpulse * (1.0f / dt);
 
 }
 
@@ -381,8 +405,8 @@ class PhysicsSimulation
             for (int i = 0; i < bodies.size(); i++)
             {
                 bodies[i]->color = BLUE;
-                bodies[i]->recordNormalForce = { 0, 0 };
-                bodies[i]->recordFrictionForce = { 0, 0 };
+                bodies[i]->normalForce = { 0, 0 };
+                bodies[i]->frictionForce = { 0, 0 };
             }
             // check collisions
             for (int i = 0; i < bodies.size(); i++)
@@ -434,15 +458,16 @@ class PhysicsSimulation
             {
                 bodies[i]->FixedUpdate();
                 if (bodies[i]->isStatic) continue; // if static dont move
-                //velocity is defined in pixels/second --> we need pixels/frame
-                bodies[i]->position += bodies[i]->velocity * FIXED_DELTA_TIME;
-
+                
                 //acceleration is change in velocity over time, gravity is our acceleration in pixels/sec/sec (px/sec)
                 bodies[i]->velocity += gravity * bodies[i]->gravityScale * FIXED_DELTA_TIME;
-
+                
                 //apply drag to counteract velocity
                 bodies[i]->velocity *= 1.0f - (bodies[i]->drag * FIXED_DELTA_TIME);
-
+                
+                //velocity is defined in pixels/second --> we need pixels/frame
+                bodies[i]->position += bodies[i]->velocity * FIXED_DELTA_TIME;
+                
                 //create trail
                 bodies[i]->trail.push_back(bodies[i]->position);
             }
@@ -478,7 +503,7 @@ class PhysicsSimulation
             for (int i = 0; i < bodies.size(); i++)
             {
                 //draw trail first so the bird is drawn on top of it
-                for (int t = 1; t < bodies[i]->trail.size(); t += 6)
+                for (int t = 1; t < bodies[i]->trail.size(); t += 4)
                 {
                     DrawCircleV(bodies[i]->trail[t], 2, bodies[i]->trailColor);
                 }
@@ -490,8 +515,8 @@ class PhysicsSimulation
                 {
                     Vector2 gravityForce = gravity * body->gravityScale * body->mass;
                     DrawVector(body->position, gravityForce, forceDrawScale, PURPLE);
-                    DrawVector(body->position, body->recordNormalForce, forceDrawScale, GREEN);
-                    DrawVector(body->position, body->recordFrictionForce, forceDrawScale, ORANGE);
+                    DrawVector(body->position, body->normalForce, forceDrawScale, GREEN);
+                    DrawVector(body->position, body->frictionForce, forceDrawScale, ORANGE);
                     DrawVector(body->position, body->velocity, velocityDrawScale, RED);
                 }
             }
@@ -557,7 +582,7 @@ int main()
     ground->bounce = 1.0f;
     sim.Add(ground);
 
-    PhysicsBody* plane = new PhysicsBody(new HalfPlane({ 0, -1 }, 250.f), {600, (float)screenHeight - 250}, { 0, 0 }, 0.0f, 0.0f, true, -1.0f, 0.0f, 0.0f);
+    PhysicsBody* plane = new PhysicsBody(new HalfPlane({ 0, -1 }, 600.0f), {600, (float)screenHeight - 250}, { 0, 0 }, 0.0f, 0.0f, true, -1.0f, 0.7f, 0.3f, 1.0f);
     sim.Add(plane);
 
 /*     PhysicsBody* plane2 = new PhysicsBody(new HalfPlane({ 1, -1 }, 250.f), {100, (float)screenHeight - 250}, { 0, 0 }, 0.0f, 0.0f, true);
@@ -569,6 +594,7 @@ int main()
     PhysicsBody* birds[BIRD_COUNT];
     Vector2 birdStart[BIRD_COUNT];
     float startMasses[BIRD_COUNT] = { 1.0f, 2.0f, 5.0f, 10.0f };
+    float birdBounce = 0.6f;
 
     for (int i = 0; i < BIRD_COUNT; i++)
     {
@@ -598,10 +624,15 @@ int main()
             planeShape->SetAngle(planeShape->angle);
             GuiSliderBar(Rectangle{200, 250, 150, 30}, "Kinetic Friction", TextFormat("%.2f", plane->kineticFriction), &plane->kineticFriction, 0.0f, 1.0f);
             GuiSliderBar(Rectangle{200, 290, 150, 30}, "Static Friction", TextFormat("%.2f", plane->staticFriction), &plane->staticFriction, 0.0f, 1.0f);
+            GuiSliderBar(Rectangle{200, 330, 150, 30}, "Birds Bounce", TextFormat("%.2f", birdBounce), &birdBounce, 0.0f, 1.0f);
+            for (int i = 0; i < BIRD_COUNT; i++)
+            {
+                birds[i]->bounce = birdBounce;
+            }
 
             for (int i = 0; i < BIRD_COUNT; i++)
             {
-                GuiSliderBar(Rectangle{200, 330.0f + i * 40, 150, 30}, TextFormat("Mass %d", i + 1), TextFormat("%.1f", birds[i]->mass), &birds[i]->mass, 0.1f, 20.0f);
+                GuiSliderBar(Rectangle{200, 370.0f + i * 40, 150, 30}, TextFormat("Mass %d", i + 1), TextFormat("%.1f", birds[i]->mass), &birds[i]->mass, 0.1f, 20.0f);
             }
             
             if (IsKeyPressed(KEY_R))
