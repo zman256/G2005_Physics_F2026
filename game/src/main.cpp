@@ -144,7 +144,7 @@ public:
         float maxLifeTime = 10.0f,
         float staticFriction = 0.25f,
         float kineticFriction = 0.15f,
-        float bounce = 1.0f // keep 1.0 default so that a default object will not reduce a bounce by accident
+        float bounce = 1.0f // 1.0 to not reduce a bounce by accident
     ):
         collider(collider),
         position(position),
@@ -309,8 +309,8 @@ void ResolveCollision(PhysicsBody& a, PhysicsBody& b, const Contacts& contacts, 
 {
     float invA = a.GetInverseMass();
     float invB = b.GetInverseMass();
-    float invSum = invA + invB;
-    if (invSum == 0.0f) return; // if two static bodies, do nothing
+    float invMassSum = invA + invB;
+    if (invMassSum == 0.0f) return; // if two static bodies, do nothing
 
     // ------------------------ BOUNCE LOGIC ----------------------- //
 
@@ -318,7 +318,7 @@ void ResolveCollision(PhysicsBody& a, PhysicsBody& b, const Contacts& contacts, 
     // allow a overlap so objects at rest stay in contact with the ground
     const float overlapAllowed = 0.5f;
     float depth = fmaxf(contacts.howMuchOverlap - overlapAllowed, 0.0f);
-    Vector2 correction = contacts.normal * (depth / invSum);
+    Vector2 correction = contacts.normal * (depth / invMassSum);
     a.position -= correction * invA;
     b.position += correction * invB;
 
@@ -334,7 +334,7 @@ void ResolveCollision(PhysicsBody& a, PhysicsBody& b, const Contacts& contacts, 
 
     if (-velAlongNorm < restingSpeed) e = 0.0f;
 
-    float impulseMagnitude = -(1.0f + e) * velAlongNorm / invSum; // impulse magnitude
+    float impulseMagnitude = -(1.0f + e) * velAlongNorm / invMassSum; // impulse magnitude
 
     Vector2 impulse = contacts.normal * impulseMagnitude;
     a.velocity -= impulse * invA;
@@ -356,7 +356,7 @@ void ResolveCollision(PhysicsBody& a, PhysicsBody& b, const Contacts& contacts, 
 
     // set impulse needed to stop sliding
     float velAlongTan = Vector2DotProduct(relVel, tangent);
-    float frictionMagnitude = -velAlongTan / invSum;
+    float frictionMagnitude = -velAlongTan / invMassSum;
 
     // combine the two bodies coefficients
     float uStatic = sqrtf(a.staticFriction * b.staticFriction);
