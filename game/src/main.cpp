@@ -346,7 +346,7 @@ void ResolveCollision(PhysicsBody& a, PhysicsBody& b, const Contacts& contacts, 
 
     // ---------------------------- Friction ---------------------- //
 
-    // f = u x mg x cosθ
+    // f = u x (mg x cosθ)
     relVel = b.velocity - a.velocity;
     Vector2 tangent = relVel - contacts.normal * Vector2DotProduct(relVel, contacts.normal);
     float tangentLength = Vector2Length(tangent);
@@ -391,12 +391,28 @@ void DrawVector(Vector2 start, Vector2 v, float scale, Color color)
     DrawCircleV(end, 4, color);
 }
 
+// ---------------------------- Momentum ---------------------- //
+
+Vector2 Momentum(const PhysicsBody& body) { return body.velocity * body.mass; } // p = m * v
+float KineticEnergy(const PhysicsBody& body) { return 0.5f * body.mass * Vector2DotProduct(body.velocity, body.velocity); } // KE = 1/2 * m * |v|^2
+
+// totals for a ball-vs-ball collision, before and after the impulse
+struct CollisionRecord
+{
+    bool happened = false;
+    Vector2 momentumBefore = { 0, 0 };
+    Vector2 momentumAfter = { 0, 0 };
+    float energyBefore = 0.0f;
+    float energyAfter = 0.0f;
+};
+
 class PhysicsSimulation
 {
     public:
         Vector2 gravity = { 0, 200 }; // Global acceleration due to gravity, in pixels/second/second
         const float FIXED_DELTA_TIME = 1.0f / (float)TARGET_FPS; // A fixed delta time variable is important to physics simulations
         Bounds2D bounds = Bounds2D((float)screenHeight, 0, 0, (float)screenWidth); // Bodies outside this area get removed
+        CollisionRecord lastBallHit; // last ball-vs-ball collision, shown on screen to check momentum is conserved
 
         // to check if two vectors overlap, they must be parallel (cross product of their direction vectors equals 0) and the scalar projection of one segment has to fall within the range of the other
         // projection = dividing the dot product of the two vectors by the magnitude of the vector you are projecting to
@@ -440,8 +456,24 @@ class PhysicsSimulation
                     
                     if (isOverlapping)
                     {
+                        // remember the totals before the impulse, to compare after
+                        bool isBallPair = bodyA->collider->GetShape() == CIRCLE && bodyB->collider->GetShape() == CIRCLE;
+                        Vector2 velocityABefore = bodyA->velocity;
+                        Vector2 momentumBefore = Momentum(*bodyA) + Momentum(*bodyB);
+                        float energyBefore = KineticEnergy(*bodyA) + KineticEnergy(*bodyB);
+
                         float restingSpeed = Vector2Length((gravity) * FIXED_DELTA_TIME * 2.0f);
                         ResolveCollision(*bodyA, *bodyB, contacts, restingSpeed, FIXED_DELTA_TIME);
+
+                        // only record real hits, not two balls just resting against each other
+                        if (isBallPair && Vector2Distance(velocityABefore, bodyA->velocity) > 1.0f)
+                        {
+                            lastBallHit.happened = true;
+                            lastBallHit.momentumBefore = momentumBefore;
+                            lastBallHit.momentumAfter = Momentum(*bodyA) + Momentum(*bodyB);
+                            lastBallHit.energyBefore = energyBefore;
+                            lastBallHit.energyAfter = KineticEnergy(*bodyA) + KineticEnergy(*bodyB);
+                        }
                         bodyA->OnHit(*bodyB);
                         bodyB->OnHit(*bodyA);
                         bodyA->color = BLUE;
@@ -544,12 +576,19 @@ class PhysicsSimulation
             }
         }
 
-        ~PhysicsSimulation()
+        // delete every body (used when a scenario restarts)
+        void Clear()
         {
             for (int i = 0; i < bodies.size(); i++)
             {
                 delete bodies[i];
             }
+            bodies.clear();
+        }
+
+        ~PhysicsSimulation()
+        {
+            Clear();
         }
 
     private:
@@ -561,7 +600,222 @@ class PhysicsSimulation
 PhysicsSimulation sim;
 float margin = 0;
   // screenWidth = 1600 screenHeight = 1400
-  
+
+// ---------------------------- Scenarios ---------------------- //
+
+enum Scenario
+{
+    SCENARIO_RAMP,      // last lab: friction on a tilting plane
+    SCENARIO_BOUNCY,    // 1. a ball dropped onto the ground
+    SCENARIO_POOL,      // 2. a moving ball hits a still ball
+    SCENARIO_CANNON     // 3. two stacked balls dropped together (Galilean cannon)
+};
+
+// slider values for one sphere. used when the scenario (re)starts
+struct SphereSettings
+{
+    float mass;
+    float velX;
+    float velY;
+    float bounce;
+};
+
+bool SameSettings(const SphereSettings& a, const SphereSettings& b)
+{
+    return a.mass == b.mass && a.velX == b.velX && a.velY == b.velY && a.bounce == b.bounce;
+}
+
+int scenario = SCENARIO_BOUNCY;
+SphereSettings sphereA, sphereB;     // what the sliders show
+SphereSettings appliedA, appliedB;   // what the current run was started with
+
+// handles to bodies the simulation owns. reset every time a scenario loads
+PhysicsBody* ground = nullptr;
+PhysicsBody* plane = nullptr;
+PhysicsBody* ballA = nullptr;
+PhysicsBody* ballB = nullptr;
+
+// friction ramp settings (kept between restarts)
+const int BIRD_COUNT = 4;
+PhysicsBody* birds[BIRD_COUNT] = {};
+float birdMasses[BIRD_COUNT] = { 1.0f, 2.0f, 5.0f, 10.0f };
+float birdBounce = 0.6f;
+float rampAngle = 0.0f;
+float rampStaticFriction = 0.7f;
+float rampKineticFriction = 0.3f;
+
+const float groundTop = (float)screenHeight - 25; // y of the ground surface
+
+// heavier balls are drawn bigger: radius grows with the cube root of mass (same density)
+float RadiusForMass(float mass)
+{
+    return 15.0f + 10.0f * cbrtf(mass);
+}
+
+// creates a ball from the slider values, with its lowest point at bottomY
+PhysicsBody* SpawnSphere(const SphereSettings& settings, float x, float bottomY)
+{
+    float radius = RadiusForMass(settings.mass);
+    PhysicsBody* ball = new PhysicsBody(new Circle(radius), { x, bottomY - radius }, { settings.velX, settings.velY }, 0.0f, 1.0f, false, -1.0f);
+    ball->mass = settings.mass;
+    ball->bounce = settings.bounce;
+    ball->dontDelete = true; // the screen info keeps a pointer to it
+    sim.Add(ball);
+    return ball;
+}
+
+// starting slider values for each scenario
+void SetScenarioDefaults(int which)
+{
+    switch (which)
+    {
+    case SCENARIO_BOUNCY:
+        sphereA = { 1.0f, 0.0f, 0.0f, 0.8f };
+        sphereB = sphereA; // not used
+        break;
+    case SCENARIO_POOL:
+        sphereA = { 1.0f, 400.0f, 0.0f, 1.0f }; // cue ball, rolling right
+        sphereB = { 1.0f, 0.0f, 0.0f, 1.0f };   // still ball
+        break;
+    case SCENARIO_CANNON:
+        sphereA = { 10.0f, 0.0f, 0.0f, 1.0f };  // big ball on the bottom
+        sphereB = { 1.0f, 0.0f, 0.0f, 1.0f };   // small ball on top
+        break;
+    }
+}
+
+// deletes everything and builds the current scenario from the slider values
+void LoadScenario()
+{
+    sim.Clear();
+    sim.lastBallHit = CollisionRecord{};
+    plane = ballA = ballB = nullptr;
+    for (int i = 0; i < BIRD_COUNT; i++) birds[i] = nullptr;
+
+    ground = new PhysicsBody(new HalfPlane({ 0, -1 }), { (float)screenWidth / 2, groundTop }, { 0, 0 }, 0.0f, 0.0f, true);
+    ground->bounce = 1.0f;
+    sim.Add(ground);
+
+    switch (scenario)
+    {
+    case SCENARIO_RAMP:
+        plane = new PhysicsBody(new HalfPlane({ 0, -1 }, 600.0f), { 600, (float)screenHeight - 250 }, { 0, 0 }, 0.0f, 0.0f, true, -1.0f, rampStaticFriction, rampKineticFriction, 1.0f);
+        sim.Add(plane);
+
+/*         PhysicsBody* plane2 = new PhysicsBody(new HalfPlane({ 1, -1 }, 250.f), {100, (float)screenHeight - 250}, { 0, 0 }, 0.0f, 0.0f, true);
+        sim.Add(plane2);
+        PhysicsBody* plane3 = new PhysicsBody(new HalfPlane({ -1, -1 }, 250.f), {1200, (float)screenHeight - 250}, { 0, 0 }, 0.0f, 0.0f, true);
+        sim.Add(plane3); */
+
+        for (int i = 0; i < BIRD_COUNT; i++)
+        {
+            birds[i] = new PhysicsBody(new Circle(20.0f), { 510.0f + i * 60.0f, (float)screenHeight - 700 }, { 0, 0 }, 0.0f, 1.0f, false, -1.0f);
+            birds[i]->dontDelete = true;
+            sim.Add(birds[i]);
+        }
+        break;
+
+    case SCENARIO_BOUNCY:
+        ballA = SpawnSphere(sphereA, screenWidth * 0.5f, groundTop - 700.0f); // dropped from 700 px up
+        break;
+
+    case SCENARIO_POOL:
+        ballA = SpawnSphere(sphereA, 300.0f, groundTop); // both sitting on the table
+        ballB = SpawnSphere(sphereB, 900.0f, groundTop);
+        // smooth table: low friction so the balls glide like pool balls
+        ballA->staticFriction = ballB->staticFriction = 0.05f;
+        ballA->kineticFriction = ballB->kineticFriction = 0.03f;
+        break;
+
+    case SCENARIO_CANNON:
+        // big ball 150 px above the ground, small ball sitting right on top of it (1 px gap)
+        ballA = SpawnSphere(sphereA, screenWidth * 0.5f, groundTop - 150.0f);
+        ballB = SpawnSphere(sphereB, screenWidth * 0.5f, ballA->position.y - RadiusForMass(sphereA.mass) - 1.0f);
+        break;
+    }
+
+    appliedA = sphereA;
+    appliedB = sphereB;
+}
+
+// one sphere's sliders: mass, starting velocity and bounce
+void DrawSphereSliders(const char* title, SphereSettings& s, float y)
+{
+    GuiLabel(Rectangle{ 20, y, 440, 30 }, title);
+    GuiSliderBar(Rectangle{ 200, y + 40, 150, 30 }, "Mass", TextFormat("%.1f", s.mass), &s.mass, 0.1f, 20.0f);
+    GuiSliderBar(Rectangle{ 200, y + 80, 150, 30 }, "Velocity X", TextFormat("%.0f", s.velX), &s.velX, -600.0f, 600.0f);
+    GuiSliderBar(Rectangle{ 200, y + 120, 150, 30 }, "Velocity Y", TextFormat("%.0f", s.velY), &s.velY, -600.0f, 600.0f);
+    GuiSliderBar(Rectangle{ 200, y + 160, 150, 30 }, "Bounce", TextFormat("%.2f", s.bounce), &s.bounce, 0.0f, 1.0f);
+}
+
+float PotentialEnergy(const PhysicsBody& ball)
+{
+    float radius = ((Circle*)ball.collider)->radius;
+    float height = groundTop - (ball.position.y + radius); // h = height of the ball's bottom above the ground
+    return ball.mass * sim.gravity.y * height; // PE = m * g * h
+}
+
+// table of each ball's momentum and energy, plus the last ball-vs-ball collision
+void DrawMomentumPanel()
+{
+    const int x = screenWidth - 770;
+    const int fontSize = 20;
+    int y = 60;
+
+    DrawRectangle(x - 10, y - 10, 770, 270, Color{ 255, 255, 255, 40 });
+    DrawText("Ball", x, y, fontSize, BLACK);
+    DrawText("Mass", x + 70, y, fontSize, BLACK);
+    DrawText("Velocity", x + 170, y, fontSize, BLACK);
+    DrawText("Momentum p = m*v", x + 370, y, fontSize, BLACK);
+    DrawText("KE", x + 640, y, fontSize, BLACK);
+
+    PhysicsBody* balls[2] = { ballA, ballB };
+    const char* names[2] = { "A", "B" };
+    Vector2 totalMomentum = { 0, 0 };
+    float totalKinetic = 0.0f;
+    float totalPotential = 0.0f;
+
+    for (int i = 0; i < 2; i++)
+    {
+        if (balls[i] == nullptr) continue;
+        y += 30;
+        Vector2 v = balls[i]->velocity;
+        Vector2 p = Momentum(*balls[i]);
+        float ke = KineticEnergy(*balls[i]);
+
+        DrawText(names[i], x, y, fontSize, BLACK);
+        DrawText(TextFormat("%.1f", balls[i]->mass), x + 70, y, fontSize, BLACK);
+        DrawText(TextFormat("(%.0f, %.0f)", v.x, v.y), x + 170, y, fontSize, BLACK);
+        DrawText(TextFormat("(%.0f, %.0f)", p.x, p.y), x + 370, y, fontSize, BLACK);
+        DrawText(TextFormat("%.0f", ke), x + 640, y, fontSize, BLACK);
+
+        totalMomentum += p;
+        totalKinetic += ke;
+        totalPotential += PotentialEnergy(*balls[i]);
+    }
+
+    y += 30;
+    DrawText("Total", x, y, fontSize, BLACK);
+    DrawText(TextFormat("(%.0f, %.0f)", totalMomentum.x, totalMomentum.y), x + 370, y, fontSize, BLACK);
+    DrawText(TextFormat("%.0f", totalKinetic), x + 640, y, fontSize, BLACK);
+    y += 30;
+    DrawText(TextFormat("Total energy KE + PE = %.0f   (y is down: negative = up)", totalKinetic + totalPotential), x, y, fontSize, BLACK);
+
+    if (ballB == nullptr) return; // one ball: no ball-vs-ball collisions
+
+    y += 40;
+    const CollisionRecord& hit = sim.lastBallHit;
+    if (!hit.happened)
+    {
+        DrawText("Last A-B collision: none yet", x, y, fontSize, BLACK);
+        return;
+    }
+    DrawText("Last A-B collision:", x, y, fontSize, BLACK);
+    y += 30;
+    DrawText(TextFormat("momentum  (%.0f, %.0f)  ->  (%.0f, %.0f)", hit.momentumBefore.x, hit.momentumBefore.y, hit.momentumAfter.x, hit.momentumAfter.y), x + 20, y, fontSize, BLACK);
+    y += 30;
+    DrawText(TextFormat("kinetic energy  %.0f  ->  %.0f", hit.energyBefore, hit.energyAfter), x + 20, y, fontSize, BLACK);
+}
 
 int main()
 {
@@ -571,115 +825,125 @@ int main()
 
     Color textColor = RED;
     GuiSetStyle(DEFAULT, TEXT_SIZE, 20);
-    GuiSetStyle(DEFAULT, TEXT_SPACING, 2); 
+    GuiSetStyle(DEFAULT, TEXT_SPACING, 2);
     GuiSetStyle(DEFAULT, TEXT_COLOR_NORMAL, ColorToInt(textColor));
     GuiSetStyle(DEFAULT, TEXT_COLOR_FOCUSED, ColorToInt(textColor)); // when hovered
     GuiSetStyle(DEFAULT, TEXT_COLOR_PRESSED, ColorToInt(textColor)); // when dragging
 
-    Vector2 screenPos = { (float)screenWidth / 2, (float)screenHeight / 2 };
+    SetScenarioDefaults(scenario);
+    LoadScenario();
 
-    PhysicsBody* ground = new PhysicsBody(new HalfPlane({ 0, -1 }), { (float)screenWidth / 2, (float)screenHeight - 25 }, { 0, 0 }, 0.0f, 0.0f, true);
-    ground->bounce = 1.0f;
-    sim.Add(ground);
-
-    PhysicsBody* plane = new PhysicsBody(new HalfPlane({ 0, -1 }, 600.0f), {600, (float)screenHeight - 250}, { 0, 0 }, 0.0f, 0.0f, true, -1.0f, 0.7f, 0.3f, 1.0f);
-    sim.Add(plane);
-
-/*     PhysicsBody* plane2 = new PhysicsBody(new HalfPlane({ 1, -1 }, 250.f), {100, (float)screenHeight - 250}, { 0, 0 }, 0.0f, 0.0f, true);
-    sim.Add(plane2);
-    PhysicsBody* plane3 = new PhysicsBody(new HalfPlane({ -1, -1 }, 250.f), {1200, (float)screenHeight - 250}, { 0, 0 }, 0.0f, 0.0f, true);
-    sim.Add(plane3); */
-
-    const int BIRD_COUNT = 4;
-    PhysicsBody* birds[BIRD_COUNT];
-    Vector2 birdStart[BIRD_COUNT];
-    float startMasses[BIRD_COUNT] = { 1.0f, 2.0f, 5.0f, 10.0f };
-    float birdBounce = 0.6f;
-
-    for (int i = 0; i < BIRD_COUNT; i++)
-    {
-        birdStart[i] = { 510.0f + i * 60.0f, (float)screenHeight - 700 };
-        birds[i] = new PhysicsBody(new Circle(20.0f), birdStart[i], { 0, 0 }, 0.0f, 1.0f, false, -1.0f);
-        birds[i]->mass = startMasses[i];
-        birds[i]->dontDelete = true;
-        sim.Add(birds[i]);
-    }
-
-    HalfPlane* planeShape = (HalfPlane*)plane->collider;
-    
     while (!WindowShouldClose())
     {
         BeginDrawing();
             ClearBackground(Color{ 100, 100, 166, 225});
-            
+
             // GUI
             DrawText("Game Physics - Massan Kudsia-Meade 101620204", 1000, 20, 20, BLACK);
-            DrawRectangle(0, 0, 470, 490, Color{255, 255, 255, 20 });
-            GuiSliderBar(Rectangle{200, 10, 150, 30}, "LaunchSpeed", TextFormat("%.2f", launchSpeed), &launchSpeed, 1.0f, 500.0f);
-            GuiSliderBar(Rectangle{200, 50, 150, 30}, "LaunchAngle", TextFormat("%.2f", launchAngle), &launchAngle, -89.7f, 89);
-            GuiSliderBar(Rectangle{200, 90, 150, 30}, "Gravity", TextFormat("%.2f", sim.gravity.y), &sim.gravity.y, -1000, 1000);
-            GuiSliderBar(Rectangle{200, 130, 150, 30}, "Drag", TextFormat("%.2f", spawnDrag), &spawnDrag, 0, 10);
-            GuiSliderBar(Rectangle{200, 170, 150, 30}, "Radius", TextFormat("%.2f", spawnRadius), &spawnRadius, 2, 50);
-            GuiSliderBar(Rectangle{200, 210, 150, 30}, "Plane Angle", TextFormat("%.1f", planeShape->angle), &planeShape->angle, -90.0f, 90.0f);
-            planeShape->SetAngle(planeShape->angle);
-            GuiSliderBar(Rectangle{200, 250, 150, 30}, "Kinetic Friction", TextFormat("%.2f", plane->kineticFriction), &plane->kineticFriction, 0.0f, 1.0f);
-            GuiSliderBar(Rectangle{200, 290, 150, 30}, "Static Friction", TextFormat("%.2f", plane->staticFriction), &plane->staticFriction, 0.0f, 1.0f);
-            GuiSliderBar(Rectangle{200, 330, 150, 30}, "Birds Bounce", TextFormat("%.2f", birdBounce), &birdBounce, 0.0f, 1.0f);
-            for (int i = 0; i < BIRD_COUNT; i++)
+
+            // scenario picker: switching loads that scenario with its default slider values
+            int previousScenario = scenario;
+            GuiToggleGroup(Rectangle{ 10, 10, 190, 34 }, "Friction Ramp;Bouncy Ball;Pool Table;Galilean Cannon", &scenario);
+            if (scenario != previousScenario)
             {
-                birds[i]->bounce = birdBounce;
+                SetScenarioDefaults(scenario);
+                LoadScenario();
             }
 
-            for (int i = 0; i < BIRD_COUNT; i++)
+            if (GuiButton(Rectangle{ 10, 54, 190, 34 }, "Restart (R)") || IsKeyPressed(KEY_R))
             {
-                GuiSliderBar(Rectangle{200, 370.0f + i * 40, 150, 30}, TextFormat("Mass %d", i + 1), TextFormat("%.1f", birds[i]->mass), &birds[i]->mass, 0.1f, 20.0f);
+                LoadScenario();
             }
-            
-            if (IsKeyPressed(KEY_R))
+            GuiSliderBar(Rectangle{ 330, 56, 150, 30 }, "Gravity", TextFormat("%.0f", sim.gravity.y), &sim.gravity.y, -1000, 1000);
+
+            if (scenario == SCENARIO_RAMP)
             {
+                DrawRectangle(0, 100, 470, 490, Color{255, 255, 255, 20 });
+                GuiSliderBar(Rectangle{200, 110, 150, 30}, "LaunchSpeed", TextFormat("%.2f", launchSpeed), &launchSpeed, 1.0f, 500.0f);
+                GuiSliderBar(Rectangle{200, 150, 150, 30}, "LaunchAngle", TextFormat("%.2f", launchAngle), &launchAngle, -89.7f, 89);
+                GuiSliderBar(Rectangle{200, 190, 150, 30}, "Drag", TextFormat("%.2f", spawnDrag), &spawnDrag, 0, 10);
+                GuiSliderBar(Rectangle{200, 230, 150, 30}, "Radius", TextFormat("%.2f", spawnRadius), &spawnRadius, 2, 50);
+                GuiSliderBar(Rectangle{200, 270, 150, 30}, "Plane Angle", TextFormat("%.1f", rampAngle), &rampAngle, -90.0f, 90.0f);
+                GuiSliderBar(Rectangle{200, 310, 150, 30}, "Kinetic Friction", TextFormat("%.2f", rampKineticFriction), &rampKineticFriction, 0.0f, 1.0f);
+                GuiSliderBar(Rectangle{200, 350, 150, 30}, "Static Friction", TextFormat("%.2f", rampStaticFriction), &rampStaticFriction, 0.0f, 1.0f);
+                GuiSliderBar(Rectangle{200, 390, 150, 30}, "Birds Bounce", TextFormat("%.2f", birdBounce), &birdBounce, 0.0f, 1.0f);
                 for (int i = 0; i < BIRD_COUNT; i++)
                 {
-                    birds[i]->position = birdStart[i];
-                    birds[i]->velocity = { 0, 0 };
-                    birds[i]->trail.clear();
+                    GuiSliderBar(Rectangle{200, 430.0f + i * 40, 150, 30}, TextFormat("Mass %d", i + 1), TextFormat("%.1f", birdMasses[i]), &birdMasses[i], 0.1f, 20.0f);
+                }
+
+                // apply the ramp sliders every frame
+                ((HalfPlane*)plane->collider)->SetAngle(rampAngle);
+                plane->kineticFriction = rampKineticFriction;
+                plane->staticFriction = rampStaticFriction;
+                for (int i = 0; i < BIRD_COUNT; i++)
+                {
+                    birds[i]->mass = birdMasses[i];
+                    birds[i]->bounce = birdBounce;
+                }
+
+                if (IsKeyDown(KEY_UP))
+                {
+                    launchPosition.y -= launchPositionAdjustmentSpeed * GetFrameTime();
+                }
+                if (IsKeyDown(KEY_DOWN))
+                {
+                    launchPosition.y += launchPositionAdjustmentSpeed * GetFrameTime();
+                }
+
+                Vector2 velocityPreview = { cosf(launchAngle * DEG2RAD) * launchSpeed, sinf(launchAngle * DEG2RAD) * launchSpeed }; // use speed and angle
+                DrawCircleV(launchPosition, 10, BROWN);
+                DrawLineEx(launchPosition, launchPosition + velocityPreview, 2, GREEN);
+
+                // spawn bird
+                if (IsKeyPressed(KEY_SPACE))
+                {
+                    Bird* birdLaunch = new Bird(new Circle(spawnRadius), launchPosition, velocityPreview, spawnDrag, 10.0f, 8.0f);
+                    sim.Add(birdLaunch);
+                }
+                if (IsKeyPressed(KEY_B))
+                {
+                    Bird* birdTest = new Bird(new Circle(spawnRadius), {600, 500}, {0,0}, spawnDrag, 8.0f, 1.0f);
+                    sim.Add(birdTest);
+                }
+/*                 if (IsKeyPressed(KEY_N))
+                {
+
+                    Bird* birdTest2 = new Bird(new Circle(spawnRadius), {600, 500}, {0,0}, spawnDrag, 6.0f, 6.0f);
+                    birdTest2->mass = 10;
+                    sim.Add(birdTest2);
+                } */
+            }
+            else
+            {
+                const char* titleA = "Ball A";
+                const char* titleB = "Ball B";
+                if (scenario == SCENARIO_POOL)   { titleA = "Ball A (cue ball)";    titleB = "Ball B (still ball)"; }
+                if (scenario == SCENARIO_CANNON) { titleA = "Ball A (big, bottom)"; titleB = "Ball B (small, top)"; }
+
+                bool twoBalls = scenario != SCENARIO_BOUNCY;
+                DrawRectangle(0, 100, 470, twoBalls ? 430 : 210, Color{255, 255, 255, 20 });
+                DrawSphereSliders(titleA, sphereA, 110);
+                if (twoBalls) DrawSphereSliders(titleB, sphereB, 330);
+
+                // changing a slider restarts the scenario so the new values are used right away
+                if (!SameSettings(sphereA, appliedA) || !SameSettings(sphereB, appliedB))
+                {
+                    LoadScenario();
                 }
             }
-            if (IsKeyDown(KEY_UP))
-            {
-                launchPosition.y -= launchPositionAdjustmentSpeed * GetFrameTime();
-            }
-            if (IsKeyDown(KEY_DOWN))
-            {
-                launchPosition.y += launchPositionAdjustmentSpeed * GetFrameTime();
-            }
 
-            Vector2 velocityPreview = { cosf(launchAngle * DEG2RAD) * launchSpeed, sinf(launchAngle * DEG2RAD) * launchSpeed }; // use speed and angle
-            DrawCircleV(launchPosition, 10, BROWN);
-            DrawLineEx(launchPosition, launchPosition + velocityPreview, 2, GREEN);
-
-            // spawn bird
-            if (IsKeyPressed(KEY_SPACE))
-            {
-                Bird* birdLaunch = new Bird(new Circle(spawnRadius), launchPosition, velocityPreview, spawnDrag, 10.0f, 8.0f);
-                sim.Add(birdLaunch);
-            }
-            if (IsKeyPressed(KEY_B))
-            {
-
-                Bird* birdTest = new Bird(new Circle(spawnRadius), {600, 500}, {0,0}, spawnDrag, 8.0f, 1.0f);
-                sim.Add(birdTest);
-            }
-/*             if (IsKeyPressed(KEY_N))
-            {
-
-                Bird* birdTest2 = new Bird(new Circle(spawnRadius), {600, 500}, {0,0}, spawnDrag, 6.0f, 6.0f);
-                birdTest2->mass = 10;
-                sim.Add(birdTest2);
-            } */
-            
             sim.Update();
             sim.CheckCollisions();
             sim.Draw();
+
+            if (scenario != SCENARIO_RAMP)
+            {
+                // label the balls so they match the sliders and the table
+                if (ballA) DrawText("A", (int)ballA->position.x - 6, (int)ballA->position.y - 10, 20, WHITE);
+                if (ballB) DrawText("B", (int)ballB->position.x - 6, (int)ballB->position.y - 10, 20, WHITE);
+                DrawMomentumPanel();
+            }
 
         EndDrawing();
     }
