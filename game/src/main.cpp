@@ -193,7 +193,7 @@ public:
         : PhysicsBody(collider, position, velocity, drag, 1.0f, false, lifeTime) // default lifetime from spawn
     {
         this->lifeTimeAfterHit = lifeTimeAfterHit;
-        bounce = 0.7f;
+        bounce = 0.6f;
     }
 
     void OnHit(PhysicsBody& other) override
@@ -544,12 +544,19 @@ class PhysicsSimulation
             }
         }
 
-        ~PhysicsSimulation()
+        // delete when restart
+        void Clear()
         {
             for (int i = 0; i < bodies.size(); i++)
             {
                 delete bodies[i];
             }
+            bodies.clear();
+        }
+        
+        ~PhysicsSimulation()
+        {
+            Clear();
         }
 
     private:
@@ -560,11 +567,10 @@ class PhysicsSimulation
 // PhysicsBody bird; // = {Vector2{-1000, -1000,}, Vector2{ 0, 0 }};
 PhysicsSimulation sim;
 float margin = 0;
-  // screenWidth = 1600 screenHeight = 1400
-  
 
 int main()
 {
+    // screenWidth = 1600 screenHeight = 1400
     sim.bounds = Bounds2D(screenHeight + margin, 0 - margin, 0 - margin, screenWidth + margin);
     InitWindow(screenWidth, screenHeight, "Physics-1");
     SetTargetFPS(TARGET_FPS);
@@ -585,26 +591,6 @@ int main()
     PhysicsBody* plane = new PhysicsBody(new HalfPlane({ 0, -1 }, 600.0f), {600, (float)screenHeight - 250}, { 0, 0 }, 0.0f, 0.0f, true, -1.0f, 0.7f, 0.3f, 1.0f);
     sim.Add(plane);
 
-/*     PhysicsBody* plane2 = new PhysicsBody(new HalfPlane({ 1, -1 }, 250.f), {100, (float)screenHeight - 250}, { 0, 0 }, 0.0f, 0.0f, true);
-    sim.Add(plane2);
-    PhysicsBody* plane3 = new PhysicsBody(new HalfPlane({ -1, -1 }, 250.f), {1200, (float)screenHeight - 250}, { 0, 0 }, 0.0f, 0.0f, true);
-    sim.Add(plane3); */
-
-    const int BIRD_COUNT = 4;
-    PhysicsBody* birds[BIRD_COUNT];
-    Vector2 birdStart[BIRD_COUNT];
-    float startMasses[BIRD_COUNT] = { 1.0f, 2.0f, 5.0f, 10.0f };
-    float birdBounce = 0.6f;
-
-    for (int i = 0; i < BIRD_COUNT; i++)
-    {
-        birdStart[i] = { 510.0f + i * 60.0f, (float)screenHeight - 700 };
-        birds[i] = new PhysicsBody(new Circle(20.0f), birdStart[i], { 0, 0 }, 0.0f, 1.0f, false, -1.0f);
-        birds[i]->mass = startMasses[i];
-        birds[i]->dontDelete = true;
-        sim.Add(birds[i]);
-    }
-
     HalfPlane* planeShape = (HalfPlane*)plane->collider;
     
     while (!WindowShouldClose())
@@ -624,26 +610,8 @@ int main()
             planeShape->SetAngle(planeShape->angle);
             GuiSliderBar(Rectangle{200, 250, 150, 30}, "Kinetic Friction", TextFormat("%.2f", plane->kineticFriction), &plane->kineticFriction, 0.0f, 1.0f);
             GuiSliderBar(Rectangle{200, 290, 150, 30}, "Static Friction", TextFormat("%.2f", plane->staticFriction), &plane->staticFriction, 0.0f, 1.0f);
-            GuiSliderBar(Rectangle{200, 330, 150, 30}, "Birds Bounce", TextFormat("%.2f", birdBounce), &birdBounce, 0.0f, 1.0f);
-            for (int i = 0; i < BIRD_COUNT; i++)
-            {
-                birds[i]->bounce = birdBounce;
-            }
-
-            for (int i = 0; i < BIRD_COUNT; i++)
-            {
-                GuiSliderBar(Rectangle{200, 370.0f + i * 40, 150, 30}, TextFormat("Mass %d", i + 1), TextFormat("%.1f", birds[i]->mass), &birds[i]->mass, 0.1f, 20.0f);
-            }
+            //GuiSliderBar(Rectangle{200, 330, 150, 30}, "Birds Bounce", TextFormat("%.2f", birdBounce), &birdBounce, 0.0f, 1.0f);
             
-            if (IsKeyPressed(KEY_R))
-            {
-                for (int i = 0; i < BIRD_COUNT; i++)
-                {
-                    birds[i]->position = birdStart[i];
-                    birds[i]->velocity = { 0, 0 };
-                    birds[i]->trail.clear();
-                }
-            }
             if (IsKeyDown(KEY_UP))
             {
                 launchPosition.y -= launchPositionAdjustmentSpeed * GetFrameTime();
@@ -667,7 +635,9 @@ int main()
             {
 
                 Bird* birdTest = new Bird(new Circle(spawnRadius), {600, 500}, {0,0}, spawnDrag, 8.0f, 1.0f);
+                Bird* birdTest2 = new Bird(new Circle(spawnRadius), {600, 500 - spawnRadius}, {0,0}, spawnDrag, 8.0f, 1.0f);
                 sim.Add(birdTest);
+                sim.Add(birdTest2);
             }
 /*             if (IsKeyPressed(KEY_N))
             {
