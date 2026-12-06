@@ -70,7 +70,7 @@ public:
 
     HalfPlane(Vector2 normal, float length = 10000.0f) : normal(Vector2Normalize(normal)), length(length), halfLength(length * 0.5f) // normalize so it's always length 1
     {
-        angle = atan2f(this->normal.x, -this->normal.y) * RAD2DEG;
+        angle = atan2f(this->normal.x, -this->normal.y) * RAD2DEG; // θ = atan2(n.x, -n.y), angle of n away from straight up
     }
     ColliderShape GetShape() override
     {
@@ -78,20 +78,20 @@ public:
     }
 
     // getter for the direction perpendicular to the normal (direction of where the surface faces)
-    Vector2 GetSurfaceDirection() const { return { -normal.y, normal.x }; } 
+    Vector2 GetSurfaceDirection() const { return { -normal.y, normal.x }; } // t = (-n.y, n.x), n rotated 90°
 
     float GetHalfLength() const { return halfLength; }
 
     void SetAngle(float degrees)
     {
         angle = degrees;
-        normal = Vector2Rotate({ 0, -1 }, angle * DEG2RAD);
+        normal = Vector2Rotate({ 0, -1 }, angle * DEG2RAD); // n = R(θ) * (0, -1), rotate "up" by θ
     }
 
     void Draw(Vector2 position, Color color) override
     {
         Vector2 normalDirection = GetSurfaceDirection();
-        DrawLineEx(position - normalDirection * halfLength, position + normalDirection * halfLength, 3, color);
+        DrawLineEx(position - normalDirection * halfLength, position + normalDirection * halfLength, 3, color); // ends = P ± t * L/2
         DrawLineEx(position, position + normal * 60, 3, YELLOW); // normal arrow
         DrawCircleV(position + normal * 60, 5, YELLOW);
     }
@@ -131,7 +131,7 @@ public:
     bool dontDelete = false;
 
 
-    float GetInverseMass() const { return isStatic ? 0.0f : 1.0f / mass; }
+    float GetInverseMass() const { return isStatic ? 0.0f : 1.0f / mass; } // 1/m (static: 0, like infinite mass)
 
     PhysicsBody
     (
@@ -270,20 +270,20 @@ struct Contacts
 //using const in this function stops the function from changing the a and b
 bool isOverlappingCircle(const PhysicsBody& a, const PhysicsBody& b, Contacts& contacts)
 {
-    Vector2 displacement = b.position - a.position;
-    float distanceSq = Vector2DotProduct(displacement, displacement);
+    Vector2 displacement = b.position - a.position; // d = B - A
+    float distanceSq = Vector2DotProduct(displacement, displacement); // |d|² = d · d = dx² + dy²
 
     float radA = ((Circle*)a.collider)->radius; // cast to circle then get radius
     float radB = ((Circle*)b.collider)->radius;
 
-    float sumRadius = radA + radB; // instead of square rooting, just multiply
+    float sumRadius = radA + radB; // instead of square rooting, just multiply. rA + rB
 
-    if (distanceSq >= sumRadius * sumRadius) return false;
+    if (distanceSq >= sumRadius * sumRadius) return false; // no overlap if |d|² ≥ (rA + rB)²
 
     // if they overlap
-    float distance = sqrtf(distanceSq);
-    contacts.normal = (distance > 0.0001f) ? displacement * (1.0f / distance) : Vector2 { 0 , -1 };
-    contacts.howMuchOverlap = sumRadius - distance;
+    float distance = sqrtf(distanceSq); // |d| = √(d · d)
+    contacts.normal = (distance > 0.0001f) ? displacement * (1.0f / distance) : Vector2 { 0 , -1 }; // n = d / |d|, unit vector from A to B
+    contacts.howMuchOverlap = sumRadius - distance; // overlap = (rA + rB) - |d|
     return true;
 }
 
@@ -294,22 +294,22 @@ bool isOverlappingCircleHalfPlane(const PhysicsBody& circle, const PhysicsBody& 
     float radius = ((Circle*)circle.collider)->radius;
 
     Vector2 displacement = circle.position - plane.position; // d = C - P
-    float height = Vector2DotProduct(displacement, hp->normal); // projecting d onto the normal = how far C is above the plane
-    float alongDist = Vector2DotProduct(displacement, hp->GetSurfaceDirection()); // pos along the line
+    float height = Vector2DotProduct(displacement, hp->normal); // projecting d onto the normal = how far C is above the plane. h = d · n
+    float alongDist = Vector2DotProduct(displacement, hp->GetSurfaceDirection()); // pos along the line. s = d · t
 
-    if (height >= radius) return false; // above
-    if (fabsf(alongDist) > hp->halfLength) return false; // past endpoint
+    if (height >= radius) return false; // above. no contact if h ≥ r
+    if (fabsf(alongDist) > hp->halfLength) return false; // past endpoint. |s| > L/2
 
-    contacts.normal = Vector2Negate(hp->normal); // circle -> plane
-    contacts.howMuchOverlap = radius - height;
+    contacts.normal = Vector2Negate(hp->normal); // circle -> plane. n_contact = -n
+    contacts.howMuchOverlap = radius - height; // overlap = r - h
     return true;
 }
 
 void ResolveCollision(PhysicsBody& a, PhysicsBody& b, const Contacts& contacts, float restingSpeed, float dt)
 {
-    float invA = a.GetInverseMass();
-    float invB = b.GetInverseMass();
-    float invMassSum = invA + invB;
+    float invA = a.GetInverseMass(); // 1/mA
+    float invB = b.GetInverseMass(); // 1/mB
+    float invMassSum = invA + invB; // 1/mA + 1/mB
     if (invMassSum == 0.0f) return; // if two static bodies, do nothing
 
     // ------------------------ BOUNCE LOGIC ----------------------- //
@@ -317,68 +317,68 @@ void ResolveCollision(PhysicsBody& a, PhysicsBody& b, const Contacts& contacts, 
     // positional correction: push apart, split by mass. lighter objects move more, static dont move
     // allow a overlap so objects at rest stay in contact with the ground
     const float overlapAllowed = 0.5f;
-    float depth = fmaxf(contacts.howMuchOverlap - overlapAllowed, 0.0f);
-    Vector2 correction = contacts.normal * (depth / invMassSum);
-    a.position -= correction * invA;
-    b.position += correction * invB;
+    float depth = fmaxf(contacts.howMuchOverlap - overlapAllowed, 0.0f); // depth = max(overlap - allowed, 0)
+    Vector2 correction = contacts.normal * (depth / invMassSum); // c = n * depth / (1/mA + 1/mB)
+    a.position -= correction * invA; // A = A - c * (1/mA)
+    b.position += correction * invB; // B = B + c * (1/mB)
 
     // set impulse. change velocities to bounce
-    Vector2 relVel = b.velocity - a.velocity;
-    float velAlongNorm = Vector2DotProduct(relVel, contacts.normal);
+    Vector2 relVel = b.velocity - a.velocity; // v_rel = vB - vA
+    float velAlongNorm = Vector2DotProduct(relVel, contacts.normal); // v_n = v_rel · n (negative = moving toward each other)
 
     // if already moving apart. dont pull them back together
-    if (velAlongNorm > 0.0f) return;
+    if (velAlongNorm > 0.0f) return; // v_n > 0
 
     // coefficient of restitution = e
-    float e = fminf(a.bounce, b.bounce);
+    float e = fminf(a.bounce, b.bounce); // e = min(eA, eB)
 
-    if (-velAlongNorm < restingSpeed) e = 0.0f;
+    if (-velAlongNorm < restingSpeed) e = 0.0f; // if |v_n| < v_rest then e = 0
 
-    float impulseMagnitude = -(1.0f + e) * velAlongNorm / invMassSum; // impulse magnitude
+    float impulseMagnitude = -(1.0f + e) * velAlongNorm / invMassSum; // impulse magnitude. j = -(1 + e) * v_n / (1/mA + 1/mB)
 
-    Vector2 impulse = contacts.normal * impulseMagnitude;
-    a.velocity -= impulse * invA;
-    b.velocity += impulse * invB;
+    Vector2 impulse = contacts.normal * impulseMagnitude; // J = j * n
+    a.velocity -= impulse * invA; // vA = vA - J / mA
+    b.velocity += impulse * invB; // vB = vB + J / mB
 
     // force = impulse / dt. a takes -impulse, b takes +impulse
-    a.normalForce -= impulse * (1.0f / dt);
+    a.normalForce -= impulse * (1.0f / dt); // N = J / Δt
     b.normalForce += impulse * (1.0f / dt);
 
     // ---------------------------- Friction ---------------------- //
 
-    // f = u x mg x cosθ
-    relVel = b.velocity - a.velocity;
-    Vector2 tangent = relVel - contacts.normal * Vector2DotProduct(relVel, contacts.normal);
-    float tangentLength = Vector2Length(tangent);
-    
+    // f = μ * N   (on a slope at rest: N = m * g * cosθ)
+    relVel = b.velocity - a.velocity; // v_rel = vB - vA (after the bounce)
+    Vector2 tangent = relVel - contacts.normal * Vector2DotProduct(relVel, contacts.normal); // t = v_rel - (v_rel · n) * n, the part along the surface
+    float tangentLength = Vector2Length(tangent); // |t|
+
     if (tangentLength < 0.0001f) return; // no slide
-    tangent = Vector2Normalize(tangent);
+    tangent = Vector2Normalize(tangent); // t̂ = t / |t|
 
     // set impulse needed to stop sliding
-    float velAlongTan = Vector2DotProduct(relVel, tangent);
-    float frictionMagnitude = -velAlongTan / invMassSum;
+    float velAlongTan = Vector2DotProduct(relVel, tangent); // v_t = v_rel · t̂
+    float frictionMagnitude = -velAlongTan / invMassSum; // j_t = -v_t / (1/mA + 1/mB)
 
     // combine the two bodies coefficients
-    float uStatic = sqrtf(a.staticFriction * b.staticFriction);
-    float uKinetic = sqrtf(a.kineticFriction * b.kineticFriction);
+    float uStatic = sqrtf(a.staticFriction * b.staticFriction); // μs = √(μsA * μsB)
+    float uKinetic = sqrtf(a.kineticFriction * b.kineticFriction); // μk = √(μkA * μkB)
 
     Vector2 frictionImpulse;
-    if (fabsf(frictionMagnitude) <= impulseMagnitude * uStatic)
+    if (fabsf(frictionMagnitude) <= impulseMagnitude * uStatic) // static if |j_t| ≤ μs * j
     {
         // static
-        frictionImpulse = tangent * frictionMagnitude;
+        frictionImpulse = tangent * frictionMagnitude; // Jf = j_t * t̂ (stops sliding completely)
     }
     else
     {
         // kinetic: fix jitter when kf is higher than sf
-        float kineticMagnitude = fminf(impulseMagnitude * uKinetic, fabsf(frictionMagnitude));
-        frictionImpulse = tangent * (-kineticMagnitude);
+        float kineticMagnitude = fminf(impulseMagnitude * uKinetic, fabsf(frictionMagnitude)); // min(μk * j, |j_t|)
+        frictionImpulse = tangent * (-kineticMagnitude); // Jf = -μk * j * t̂ (against the slide)
     }
 
-    a.velocity -= frictionImpulse * invA;
-    b.velocity += frictionImpulse * invB;    
+    a.velocity -= frictionImpulse * invA; // vA = vA - Jf / mA
+    b.velocity += frictionImpulse * invB; // vB = vB + Jf / mB
 
-    a.frictionForce -= frictionImpulse * (1.0f / dt);
+    a.frictionForce -= frictionImpulse * (1.0f / dt); // f = Jf / Δt
     b.frictionForce += frictionImpulse * (1.0f / dt);
 
 }
@@ -386,7 +386,7 @@ void ResolveCollision(PhysicsBody& a, PhysicsBody& b, const Contacts& contacts, 
 void DrawVector(Vector2 start, Vector2 v, float scale, Color color)
 {
     if (Vector2Length(v) < 0.001f) return;
-    Vector2 end = start + v * scale;
+    Vector2 end = start + v * scale; // end = start + v * scale
     DrawLineEx(start, end, 3, color);
     DrawCircleV(end, 4, color);
 }
@@ -395,7 +395,7 @@ class PhysicsSimulation
 {
     public:
         Vector2 gravity = { 0, 200 }; // Global acceleration due to gravity, in pixels/second/second
-        const float FIXED_DELTA_TIME = 1.0f / (float)TARGET_FPS; // A fixed delta time variable is important to physics simulations
+        const float FIXED_DELTA_TIME = 1.0f / (float)TARGET_FPS; // A fixed delta time variable is important to physics simulations. Δt = 1 / 50 = 0.02 s
         Bounds2D bounds = Bounds2D((float)screenHeight, 0, 0, (float)screenWidth); // Bodies outside this area get removed
 
         // to check if two vectors overlap, they must be parallel (cross product of their direction vectors equals 0) and the scalar projection of one segment has to fall within the range of the other
@@ -440,7 +440,7 @@ class PhysicsSimulation
                     
                     if (isOverlapping)
                     {
-                        float restingSpeed = Vector2Length((gravity) * FIXED_DELTA_TIME * 2.0f);
+                        float restingSpeed = Vector2Length((gravity) * FIXED_DELTA_TIME * 2.0f); // v_rest = |g| * Δt * 2
                         ResolveCollision(*bodyA, *bodyB, contacts, restingSpeed, FIXED_DELTA_TIME);
                         bodyA->OnHit(*bodyB);
                         bodyB->OnHit(*bodyA);
@@ -460,13 +460,13 @@ class PhysicsSimulation
                 if (bodies[i]->isStatic) continue; // if static dont move
                 
                 //acceleration is change in velocity over time, gravity is our acceleration in pixels/sec/sec (px/sec)
-                bodies[i]->velocity += gravity * bodies[i]->gravityScale * FIXED_DELTA_TIME;
-                
+                bodies[i]->velocity += gravity * bodies[i]->gravityScale * FIXED_DELTA_TIME; // v = v + g * Δt
+
                 //apply drag to counteract velocity
-                bodies[i]->velocity *= 1.0f - (bodies[i]->drag * FIXED_DELTA_TIME);
-                
+                bodies[i]->velocity *= 1.0f - (bodies[i]->drag * FIXED_DELTA_TIME); // v = v * (1 - k * Δt)
+
                 //velocity is defined in pixels/second --> we need pixels/frame
-                bodies[i]->position += bodies[i]->velocity * FIXED_DELTA_TIME;
+                bodies[i]->position += bodies[i]->velocity * FIXED_DELTA_TIME; // x = x + v * Δt (using the new v: semi-implicit Euler)
                 
                 //create trail
                 bodies[i]->trail.push_back(bodies[i]->position);
@@ -481,8 +481,8 @@ class PhysicsSimulation
                 }
 
                 // destroy with lifetime
-                bodies[i]->currentLifeTime += FIXED_DELTA_TIME;
-                bool isLifeTimeExpired = bodies[i]->maxLifeTime > 0.0f && bodies[i]->currentLifeTime >= bodies[i]->maxLifeTime;
+                bodies[i]->currentLifeTime += FIXED_DELTA_TIME; // t = t + Δt
+                bool isLifeTimeExpired = bodies[i]->maxLifeTime > 0.0f && bodies[i]->currentLifeTime >= bodies[i]->maxLifeTime; // t ≥ t_max
 
                 //destroy birds when off screen
                 Vector2 p = bodies[i]->position;
@@ -513,7 +513,7 @@ class PhysicsSimulation
                 PhysicsBody* body = bodies[i];
                 if (!body->isStatic)
                 {
-                    Vector2 gravityForce = gravity * body->gravityScale * body->mass;
+                    Vector2 gravityForce = gravity * body->gravityScale * body->mass; // F = m * g
                     DrawVector(body->position, gravityForce, forceDrawScale, PURPLE);
                     DrawVector(body->position, body->normalForce, forceDrawScale, GREEN);
                     DrawVector(body->position, body->frictionForce, forceDrawScale, ORANGE);
@@ -625,6 +625,7 @@ int main()
             GuiSliderBar(Rectangle{200, 250, 150, 30}, "Kinetic Friction", TextFormat("%.2f", plane->kineticFriction), &plane->kineticFriction, 0.0f, 1.0f);
             GuiSliderBar(Rectangle{200, 290, 150, 30}, "Static Friction", TextFormat("%.2f", plane->staticFriction), &plane->staticFriction, 0.0f, 1.0f);
             GuiSliderBar(Rectangle{200, 330, 150, 30}, "Birds Bounce", TextFormat("%.2f", birdBounce), &birdBounce, 0.0f, 1.0f);
+
             for (int i = 0; i < BIRD_COUNT; i++)
             {
                 birds[i]->bounce = birdBounce;
@@ -646,14 +647,14 @@ int main()
             }
             if (IsKeyDown(KEY_UP))
             {
-                launchPosition.y -= launchPositionAdjustmentSpeed * GetFrameTime();
+                launchPosition.y -= launchPositionAdjustmentSpeed * GetFrameTime(); // y = y - speed * Δt
             }
             if (IsKeyDown(KEY_DOWN))
             {
-                launchPosition.y += launchPositionAdjustmentSpeed * GetFrameTime();
+                launchPosition.y += launchPositionAdjustmentSpeed * GetFrameTime(); // y = y + speed * Δt
             }
 
-            Vector2 velocityPreview = { cosf(launchAngle * DEG2RAD) * launchSpeed, sinf(launchAngle * DEG2RAD) * launchSpeed }; // use speed and angle
+            Vector2 velocityPreview = { cosf(launchAngle * DEG2RAD) * launchSpeed, sinf(launchAngle * DEG2RAD) * launchSpeed }; // use speed and angle. v = speed * (cosθ, sinθ)
             DrawCircleV(launchPosition, 10, BROWN);
             DrawLineEx(launchPosition, launchPosition + velocityPreview, 2, GREEN);
 
